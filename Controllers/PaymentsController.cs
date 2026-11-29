@@ -339,11 +339,20 @@ namespace ClinicSaaS.API.Controllers
             if (isPaid.HasValue)
                 query = query.Where(p => p.IsPaid == isPaid);
 
-            if (!string.IsNullOrEmpty(from) && DateTime.TryParse(from, out var fromDate))
-                query = query.Where(p => p.CreatedAt >= fromDate);
+            DateTime? fromDate = !string.IsNullOrEmpty(from) && DateTime.TryParse(from, out var parsedFrom) ? parsedFrom : null;
+            if (fromDate.HasValue)
+                query = query.Where(p => p.CreatedAt >= fromDate.Value);
 
-            if (!string.IsNullOrEmpty(to) && DateTime.TryParse(to, out var toDate))
-                query = query.Where(p => p.CreatedAt < toDate.AddDays(1));
+            DateTime? toDate = !string.IsNullOrEmpty(to) && DateTime.TryParse(to, out var parsedTo) ? parsedTo : null;
+            if (toDate.HasValue)
+                query = query.Where(p => p.CreatedAt < toDate.Value.AddDays(1));
+
+            // ✅ آلية الأرشفة — نفس مبدأ AppointmentsController/InvoicesController
+            if (!fromDate.HasValue && !toDate.HasValue)
+            {
+                var currentYearStart = new DateTime(DateTime.UtcNow.Year, 1, 1);
+                query = query.Where(p => p.CreatedAt >= currentYearStart);
+            }
 
             var total = await query.CountAsync();
 

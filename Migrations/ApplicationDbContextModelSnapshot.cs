@@ -77,6 +77,61 @@ namespace ClinicSaaS.API.Migrations
                     b.ToTable("Absences");
                 });
 
+            modelBuilder.Entity("ClinicSaaS.API.Data.Activation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ClinicName")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("EncryptedDataKey")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("HardwareFingerprint")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("LastSyncAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("LastSyncIp")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("LicenseKey")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("MaxDailyMessages")
+                        .HasColumnType("int");
+
+                    b.Property<int>("MaxDoctors")
+                        .HasColumnType("int");
+
+                    b.Property<int>("MaxPatients")
+                        .HasColumnType("int");
+
+                    b.Property<int>("MaxUsers")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HardwareFingerprint");
+
+                    b.HasIndex("LicenseKey")
+                        .IsUnique();
+
+                    b.ToTable("Activations");
+                });
+
             modelBuilder.Entity("ClinicSaaS.API.Data.AppNotification", b =>
                 {
                     b.Property<Guid>("Id")
@@ -209,6 +264,8 @@ namespace ClinicSaaS.API.Migrations
                         .HasColumnType("uniqueidentifier");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AppointmentDate");
 
                     b.HasIndex("ClinicId");
 
@@ -1209,6 +1266,8 @@ namespace ClinicSaaS.API.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("IssueDate");
+
                     b.HasIndex("PatientId");
 
                     b.HasIndex("PaymentDetailId");
@@ -1679,6 +1738,8 @@ namespace ClinicSaaS.API.Migrations
                         .HasFilter("[AppointmentId] IS NOT NULL");
 
                     b.HasIndex("ClinicId");
+
+                    b.HasIndex("CreatedAt");
 
                     b.HasIndex("InsuranceClaimId");
 

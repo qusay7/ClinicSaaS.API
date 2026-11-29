@@ -100,6 +100,17 @@ namespace ClinicSaaS.API.Controllers
             if (dateFrom.HasValue)
                 query = query.Where(a => a.AppointmentDate >= dateFrom.Value);
 
+            // ✅ آلية الأرشفة — بدون أي فلتر تاريخ أو مريض محدَّد، كانت هذه
+            // الاستعلام تُرجع كل المواعيد منذ إنشاء العيادة بلا حد (سبب تباطؤ
+            // لاحظناه أثناء اختبارات التحميل). نفرض افتراضياً السنة الحالية
+            // فقط بهذه الحالة. سجل مريض معيّن (patientId) يبقى بلا أي قيد
+            // زمني دائماً — التاريخ الطبي الكامل يجب أن يبقى متاحاً
+            if (!date.HasValue && !dateFrom.HasValue && !patientId.HasValue)
+            {
+                var currentYearStart = new DateTime(DateTime.UtcNow.Year, 1, 1);
+                query = query.Where(a => a.AppointmentDate >= currentYearStart);
+            }
+
             var appointments = await query
                 .OrderByDescending(a => a.AppointmentDate)
                 .Include(a => a.Patient)
@@ -165,6 +176,14 @@ namespace ClinicSaaS.API.Controllers
             if (doctorId.HasValue) query = query.Where(a => a.DoctorId == doctorId);
             if (patientId.HasValue) query = query.Where(a => a.PatientId == patientId);
             if (dateFrom.HasValue) query = query.Where(a => a.AppointmentDate >= dateFrom.Value);
+
+            // ✅ نفس افتراض الأرشفة المطبَّق بـ GetAll أعلاه — بدون فلتر تاريخ أو
+            // مريض محدَّد، نقصر التصدير على السنة الحالية فقط
+            if (!date.HasValue && !dateFrom.HasValue && !patientId.HasValue)
+            {
+                var currentYearStart = new DateTime(DateTime.UtcNow.Year, 1, 1);
+                query = query.Where(a => a.AppointmentDate >= currentYearStart);
+            }
 
             var appointments = await query
                 .OrderByDescending(a => a.AppointmentDate)

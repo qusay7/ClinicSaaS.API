@@ -6,16 +6,43 @@ namespace ClinicSaaS.API.Services
     public class SubscriptionService
     {
         private readonly ApplicationDbContext _db;
+        private readonly IConfiguration _config;
+        private readonly ILicenseService? _licenseService;
 
-        public SubscriptionService(ApplicationDbContext db)
+        public SubscriptionService(ApplicationDbContext db, IConfiguration config, ILicenseService? licenseService = null)
         {
             _db = db;
+            _config = config;
+            _licenseService = licenseService;
         }
 
 
-        // جلب الاشتراك النشط للعيادة
+        // جلب الاشتراك النشط للعيادة (أو حدود الترخيص المحلي عند OnPremise)
         private async Task<Subscription?> GetActiveSubscription(Guid clinicId)
         {
+            // ✅ نسخة on-premise — لا يوجد صف Subscriptions حيّ، الحدود تأتي من
+            // الكاش المحلي (ILicenseService). نركّب كائناً مطابقاً بالشكل فقط
+            // (لا يُحفَظ أبداً) حتى تبقى CanAddUser/CanAddDoctor/CanAddPatient
+            // بلا أي تغيير — مسار الويب (Cloud) لا ينفّذ هذا الفرع إطلاقاً لأن
+            // ILicenseService غير مُسجَّل أصلاً بذاك الوضع (تبقى null هنا)
+            if (_config["Deployment:Mode"] == "OnPremise" && _licenseService != null)
+            {
+                if (!_licenseService.IsActivated || !_licenseService.IsActive) return null;
+
+                return new Subscription
+                {
+                    IsActive = true,
+                    EndDate = DateTime.MaxValue,
+                    ExtraUserAllowance = 0,
+                    Plan = new Plan
+                    {
+                        MaxUsers = _licenseService.MaxUsers,
+                        MaxDoctors = _licenseService.MaxDoctors,
+                        MaxPatients = _licenseService.MaxPatients,
+                    },
+                };
+            }
+
             return await _db.Subscriptions
                 .Include(s => s.Plan)
                 .FirstOrDefaultAsync(s => s.ClinicId == clinicId && s.IsActive);

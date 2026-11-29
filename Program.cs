@@ -95,12 +95,38 @@ builder.Services.AddSwaggerGen(c =>
 // ══════════════════════════════════════
 // 🗄️ Database
 // ══════════════════════════════════════
+// ✅ "Deployment:Mode" غير موجود بإعدادات الإنتاج الحالية إطلاقاً، فالقيمة
+// الافتراضية "Cloud" تضمن أن نسخة الويب تستخدم SqlServer تماماً كما كانت
+// دائماً، بلا أي تغيير سلوك. "OnPremise" (نسخة العيادة المحلية فقط) يُفعَّل
+// صراحة بإعدادات مختلفة (appsettings.OnPremise.json) ولا يصل أبداً للسحابة
+var deploymentMode = builder.Configuration["Deployment:Mode"] ?? "Cloud";
+var isOnPremise = deploymentMode == "OnPremise";
+
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseSqlServer(
-        builder.Configuration.GetConnectionString("DefaultConnection"),
-        sqlOptions => sqlOptions.CommandTimeout(120)
-    )
-);
+{
+    if (isOnPremise)
+    {
+        // ✅ مسار مطلق صراحة — "Data Source=clinic.db" النسبي يُحلّ حسب مجلد
+        // العمل الحالي للعملية وقت فتح كل اتصال (قد يختلف عن ContentRootPath
+        // فعلياً عند التشغيل كخدمة Windows)، وهذا قد يُنشئ قاعدة بيانات فاضية
+        // بمكان غير متوقَّع كل مرة بدل القاعدة الحقيقية
+        // ✅ appsettings.json الأساسي يحتوي "DefaultConnection": "" (نص فاضي،
+        // لا null) — عامل ?? ما كان يلتقطها إطلاقاً فتصل لـUseSqlite فاضية،
+        // وSQLite يتعامل مع connection string فاضي كقاعدة بيانات مؤقتة خاصة
+        // بكل اتصال على حدة (private temp db) بدل ملف حقيقي، فكل استعلام
+        // كان يرى قاعدة بيانات مختلفة فاضية تماماً. لازم فحص IsNullOrEmpty
+        var sqlitePath = Path.Combine(builder.Environment.ContentRootPath, "clinic.db");
+        var configuredConnectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+        options.UseSqlite(string.IsNullOrEmpty(configuredConnectionString) ? $"Data Source={sqlitePath}" : configuredConnectionString);
+    }
+    else
+    {
+        options.UseSqlServer(
+            builder.Configuration.GetConnectionString("DefaultConnection"),
+            sqlOptions => sqlOptions.CommandTimeout(120)
+        );
+    }
+});
 
 // ══════════════════════════════════════
 // 🔔 Notifications & Background Services
@@ -128,6 +154,21 @@ builder.Services.AddScoped<IInvoiceXmlBuilder, InvoiceXmlBuilder>();
 // معطَّل افتراضياً عبر BackupSettings:Enabled حتى يُفعَّل عند أول عميل حقيقي
 builder.Services.AddScoped<IBackupService, BackupService>();
 builder.Services.AddHostedService<BackupBackgroundService>();
+
+// ══════════════════════════════════════
+// 🔑 الترخيص/التفعيل — نسخة on-premise فقط. غير مُسجَّل إطلاقاً بوضع
+// Cloud، فـ SubscriptionService/LicenseController يستقبلان null دائماً
+// هناك (معامل DI اختياري) بلا أي تأثير على سلوك نسخة الويب
+// ══════════════════════════════════════
+if (isOnPremise)
+{
+    // ✅ Singleton عمداً (لا AddHttpClient<T,T> العادية، التي تسجّل Transient) —
+    // يحافظ على الكاش بالذاكرة (المفتاح المحلي + حالة التفعيل) بنفس النسخة
+    // طوال عمر التطبيق بدل إعادة القراءة من القرص بكل طلب
+    builder.Services.AddHttpClient("license", c => c.Timeout = TimeSpan.FromSeconds(15));
+    builder.Services.AddSingleton<ILicenseService, LicenseService>();
+    builder.Services.AddHostedService<LicenseSyncBackgroundService>();
+}
 // ══════════════════════════════════════
 // 🏢 Clinic Context & Services
 // ══════════════════════════════════════
@@ -204,6 +245,16 @@ builder.Services.AddRateLimiter(options =>
 
 var app = builder.Build();
 
+// ✅ نسخة on-premise — نضمن بناء LicenseService (وبالتالي توليد/تحميل
+// مفتاح التشفير المحلي DEK) قبل أول استخدام لـApplicationDbContext تحت،
+// لأن OnModelCreating يحتاج هذا المفتاح جاهزاً من أول EnsureCreated.
+// نسخة الويب لا تنفّذ هذا السطر إطلاقاً (ILicenseService غير مُسجَّل أصلاً)
+if (isOnPremise)
+{
+    using var warmupScope = app.Services.CreateScope();
+    warmupScope.ServiceProvider.GetRequiredService<ILicenseService>();
+}
+
 // ══════════════════════════════════════
 // 🌱 Data Seeding
 // ══════════════════════════════════════
@@ -227,6 +278,16 @@ using (var scope = app.Services.CreateScope())
             throw new Exception("Database connection failed");
         }
         logger.LogInformation("✅ الاتصال بقاعدة البيانات نجح");
+
+        // ✅ نسخة on-premise: قاعدة SQLite محلية جديدة دائماً عند أول تشغيل،
+        // بلا تاريخ migrations سابق تستبدله — نبني المخطط مباشرة من النموذج
+        // الحالي. نسخة الويب (Cloud) لا تنفّذ هذا السطر إطلاقاً، وتبقى تطبّق
+        // migrations خارجياً (dotnet ef database update) كما هي العادة دائماً
+        if (isOnPremise)
+        {
+            await db.Database.EnsureCreatedAsync();
+            logger.LogInformation("✅ تم إنشاء/تأكيد قاعدة بيانات SQLite المحلية");
+        }
 
         // 2️⃣ تحقق من الصلاحيات
         var permCount = await db.Permissions.CountAsync();
@@ -352,6 +413,21 @@ app.UseStaticFiles(new Microsoft.AspNetCore.Builder.StaticFileOptions
     RequestPath = "/api/logos",
 });
 
+// ✅ نسخة on-premise فقط — الـ API يستضيف ملفات الفرونت إند المبنية مسبقاً
+// (npm run build:onprem) من مجلد "wwwroot-app" بدلاً من عملية Vite/Node
+// منفصلة، لأن جهاز العيادة الرئيسي يشغّل خدمة واحدة فقط. نسخة الويب لا
+// تملك هذا المجلد أصلاً ولا تنفّذ هذا الفرع من الكود إطلاقاً
+if (isOnPremise)
+{
+    var appRoot = Path.Combine(builder.Environment.ContentRootPath, "wwwroot-app");
+    if (Directory.Exists(appRoot))
+    {
+        var appFileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(appRoot);
+        app.UseDefaultFiles(new Microsoft.AspNetCore.Builder.DefaultFilesOptions { FileProvider = appFileProvider });
+        app.UseStaticFiles(new Microsoft.AspNetCore.Builder.StaticFileOptions { FileProvider = appFileProvider });
+    }
+}
+
 app.UseAuthentication();
 
 // ✅ تحميل IClinicContext (صلاحيات/خطة/إعدادات العيادة) بشكل async هون — مرة
@@ -371,6 +447,19 @@ app.Use(async (context, next) =>
 app.UseAuthorization();
 
 app.MapControllers();
+
+// ✅ نسخة on-premise فقط — أي مسار غير /api يُعاد توجيهه لـ index.html
+// (توجيه جانب العميل بالـ React Router)، بعد كل الـ controllers حرفياً
+// (الترتيب هون مهم — map fallback يجب أن يكون آخر شيء) بنفس شرط وجود
+// المجلد أعلاه. نسخة الويب لا تنفّذ هذا السطر إطلاقاً
+if (isOnPremise && Directory.Exists(Path.Combine(builder.Environment.ContentRootPath, "wwwroot-app")))
+{
+    app.MapFallbackToFile("index.html", new Microsoft.AspNetCore.Builder.StaticFileOptions
+    {
+        FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(
+            Path.Combine(builder.Environment.ContentRootPath, "wwwroot-app")),
+    });
+}
 
 logger.LogInformation("🚀 تطبيق ClinicSaaS بدأ بنجاح على المنفذ {Port}",
     app.Urls.FirstOrDefault() ?? "Unknown");

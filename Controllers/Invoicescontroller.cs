@@ -76,10 +76,20 @@ namespace ClinicSaaS.API.Controllers
                 query = query.Where(i => i.DocumentType == documentType);
             if (isSubmitted.HasValue)
                 query = query.Where(i => i.IsSubmitted == isSubmitted);
-            if (!string.IsNullOrEmpty(from) && DateTime.TryParse(from, out var fromDate))
-                query = query.Where(i => i.IssueDate >= fromDate);
-            if (!string.IsNullOrEmpty(to) && DateTime.TryParse(to, out var toDate))
-                query = query.Where(i => i.IssueDate < toDate.AddDays(1));
+            DateTime? fromDate = !string.IsNullOrEmpty(from) && DateTime.TryParse(from, out var parsedFrom) ? parsedFrom : null;
+            if (fromDate.HasValue)
+                query = query.Where(i => i.IssueDate >= fromDate.Value);
+            DateTime? toDate = !string.IsNullOrEmpty(to) && DateTime.TryParse(to, out var parsedTo) ? parsedTo : null;
+            if (toDate.HasValue)
+                query = query.Where(i => i.IssueDate < toDate.Value.AddDays(1));
+
+            // ✅ آلية الأرشفة — نفس مبدأ AppointmentsController: بلا أي فلتر
+            // تاريخ، نقصر على السنة الحالية افتراضياً بدل كل الفواتير تاريخياً
+            if (!fromDate.HasValue && !toDate.HasValue)
+            {
+                var currentYearStart = new DateTime(DateTime.UtcNow.Year, 1, 1);
+                query = query.Where(i => i.IssueDate >= currentYearStart);
+            }
 
             var total = await query.CountAsync();
 

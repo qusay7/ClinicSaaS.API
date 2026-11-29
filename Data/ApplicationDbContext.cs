@@ -1,6 +1,9 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace ClinicSaaS.API.Data
 {
@@ -12,10 +15,18 @@ namespace ClinicSaaS.API.Data
     public class ApplicationDbContext : DbContext
     {
         private readonly IHttpContextAccessor? _httpContextAccessor;
-        public ApplicationDbContext(DbContextOptions<ApplicationDbContext> options, IHttpContextAccessor? httpContextAccessor = null)
+        // ✅ نسخة on-premise فقط — مصدر مفتاح تشفير الأعمدة الحسّاسة (DEK)
+        // المستخدَم بـ OnModelCreating تحت. يبقى null دائماً بمسار الويب
+        // (ILicenseService غير مُسجَّل أصلاً بوضع Cloud)
+        private readonly Services.ILicenseService? _licenseService;
+        public ApplicationDbContext(
+            DbContextOptions<ApplicationDbContext> options,
+            IHttpContextAccessor? httpContextAccessor = null,
+            Services.ILicenseService? licenseService = null)
        : base(options)
         {
             _httpContextAccessor = httpContextAccessor;
+            _licenseService = licenseService;
         }
 
         // ✅ الدالة السحرية — تشتغل تلقائياً قبل كل حفظ
@@ -39,6 +50,24 @@ namespace ClinicSaaS.API.Data
                 }
             }
 
+            // ✅ SQLite (نسخة on-premise فقط) ما عندها نوع rowversion المولَّد من
+            // السيرفر نفسه زي SQL Server — [Timestamp] على Appointment/
+            // InsuranceClaim/PaymentDetail تبقى معرَّفة كـ "application-managed
+            // concurrency token" (ValueGeneratedNever بـ OnModelCreating)، فنولّد
+            // قيمتها هون يدوياً. مسار SQL Server/الويب غير متأثر إطلاقاً —
+            // rowversion هناك يبقى يتولّد من قاعدة البيانات نفسها كما هو تماماً
+            if (Database.IsSqlite())
+            {
+                foreach (var entry in ChangeTracker.Entries())
+                {
+                    if (entry.State != EntityState.Added && entry.State != EntityState.Modified) continue;
+                    if (entry.Entity is Appointment or InsuranceClaim or PaymentDetail)
+                    {
+                        entry.Property("RowVersion").CurrentValue = Guid.NewGuid().ToByteArray();
+                    }
+                }
+            }
+
             return await base.SaveChangesAsync(cancellationToken);
         }
 
@@ -53,6 +82,9 @@ namespace ClinicSaaS.API.Data
         public DbSet<Doctor> Doctors { get; set; }// إضافة جدول الأطباء
         public DbSet<Plan> Plans { get; set; }// إضافة جدول الخطط
         public DbSet<Subscription> Subscriptions { get; set; }// إضافة جدول الاشتراكات
+        // ✅ نظام الترخيص/التفعيل للنسخة on-premise — إضافي بالكامل، منفصل عن
+        // مسار الاشتراك السحابي (Subscriptions) ولا يؤثر عليه
+        public DbSet<Activation> Activations { get; set; }
         public DbSet<RefreshToken> RefreshTokens { get; set; } // إضافة جدول Refresh Tokens
         public DbSet<ErrorLog> ErrorLogs { get; set; } // ✅ سجل أخطاء الباك إند غير المعالجة
         public DbSet<ClinicSchedule> ClinicSchedules { get; set; }// إضافة جدول جداول دوام العيادة
@@ -527,6 +559,79 @@ namespace ClinicSaaS.API.Data
                 e.HasIndex(x => x.InvoiceId);
             });
             modelBuilder.Entity<InvoiceItem>().HasQueryFilter(x => !x.IsDeleted);
+
+            // ══ آلية الأرشفة: فهارس على أعمدة التاريخ تخدم الفلترة الافتراضية
+            // بالسنة الحالية (AppointmentsController/InvoicesController/
+            // PaymentsController) وتخدم أيضاً البحث اليدوي بسنوات سابقة ══
+            modelBuilder.Entity<Appointment>().HasIndex(a => a.AppointmentDate);
+            modelBuilder.Entity<Invoice>().HasIndex(x => x.IssueDate);
+            modelBuilder.Entity<PaymentDetail>().HasIndex(x => x.CreatedAt);
+
+            // ✅ نسخة on-premise (SQLite) فقط — rowversion نوع خاص بـ SQL Server
+            // بلا مكافئ حقيقي بـ SQLite. نحوّل الخاصية لـ "application-managed
+            // concurrency token": EF لا يتوقع من القاعدة توليد قيمتها
+            // (ValueGeneratedNever)، ونولّدها نحن يدوياً بـ SaveChangesAsync فوق.
+            // مسار SQL Server (نسخة الويب) غير متأثر — يبقى rowversion أصلي تماماً
+            if (Database.IsSqlite())
+            {
+                modelBuilder.Entity<Appointment>().Property(x => x.RowVersion).ValueGeneratedNever().IsConcurrencyToken();
+                modelBuilder.Entity<InsuranceClaim>().Property(x => x.RowVersion).ValueGeneratedNever().IsConcurrencyToken();
+                modelBuilder.Entity<PaymentDetail>().Property(x => x.RowVersion).ValueGeneratedNever().IsConcurrencyToken();
+            }
+
+            // ✅ نظام الترخيص/التفعيل — كل كود ترخيص فريد، وبصمة الجهاز تُستخدم
+            // للبحث عند مزامنة/نقل الترخيص (ليست Unique — بصمة قديمة تُبطَل
+            // بالنقل ويمكن أن تتكرر صفرياً لو لم تُحسب بعد)
+            modelBuilder.Entity<Activation>().HasIndex(x => x.LicenseKey).IsUnique();
+            modelBuilder.Entity<Activation>().HasIndex(x => x.HardwareFingerprint);
+
+            // ✅ تشفير الأعمدة الحسّاسة — فقط عند SQLite (نسخة on-premise) وبعد
+            // توفّر مفتاح التشفير المحلي (DEK، مضمون الوجود هنا بسبب warm-up
+            // بـProgram.cs قبل أول بناء للموديل). مسار SQL Server/الويب لا
+            // يُطبَّق عليه أي value converter إطلاقاً — يبقى كما هو تماماً.
+            // ✅ ملاحظة مقبولة ضمن هذا التصميم: البحث بـLIKE على هذه الأعمدة
+            // (اسم/هاتف/رقم وطني) لا يعمل بعد التشفير بنسخة on-premise — تبادل
+            // متعمَّد اتفقنا عليه لصالح سرية البيانات بنسخة عيادة واحدة محلية
+            if (Database.IsSqlite() && _licenseService?.DataKey != null)
+            {
+                var key = _licenseService.DataKey;
+                var sensitiveConverter = new ValueConverter<string?, string?>(
+                    v => v == null ? null : EncryptColumn(v, key),
+                    v => v == null ? null : DecryptColumn(v, key));
+
+                modelBuilder.Entity<Patient>().Property(p => p.FullName).HasConversion(sensitiveConverter);
+                modelBuilder.Entity<Patient>().Property(p => p.Phone).HasConversion(sensitiveConverter);
+                modelBuilder.Entity<Patient>().Property(p => p.Phone2).HasConversion(sensitiveConverter);
+                modelBuilder.Entity<Patient>().Property(p => p.NationalId).HasConversion(sensitiveConverter);
+            }
+        }
+
+        // ✅ كل قيمة تُشفَّر بـ nonce عشوائي خاص بها (AES-GCM قياسي)، فلا تتكرر
+        // نفس القيمة المشفَّرة لنفس النص الصريح — هذا يمنع البحث المباشر بعد
+        // التشفير (تبادل مقبول هنا، انظر التعليق بـOnModelCreating)
+        private static string EncryptColumn(string plaintext, byte[] key)
+        {
+            var plainBytes = Encoding.UTF8.GetBytes(plaintext);
+            var nonce = RandomNumberGenerator.GetBytes(AesGcm.NonceByteSizes.MaxSize);
+            var tag = new byte[AesGcm.TagByteSizes.MaxSize];
+            var cipher = new byte[plainBytes.Length];
+            using var aes = new AesGcm(key, tag.Length);
+            aes.Encrypt(nonce, plainBytes, cipher, tag);
+            return Convert.ToBase64String(nonce.Concat(tag).Concat(cipher).ToArray());
+        }
+
+        private static string DecryptColumn(string stored, byte[] key)
+        {
+            var payload = Convert.FromBase64String(stored);
+            var nonceSize = AesGcm.NonceByteSizes.MaxSize;
+            var tagSize = AesGcm.TagByteSizes.MaxSize;
+            var nonce = payload.Take(nonceSize).ToArray();
+            var tag = payload.Skip(nonceSize).Take(tagSize).ToArray();
+            var cipher = payload.Skip(nonceSize + tagSize).ToArray();
+            var plain = new byte[cipher.Length];
+            using var aes = new AesGcm(key, tagSize);
+            aes.Decrypt(nonce, cipher, tag, plain);
+            return Encoding.UTF8.GetString(plain);
         }
 
 
@@ -1797,5 +1902,30 @@ public decimal TaxRate { get; set; }   // النسبة المطبّقة (0 لغ�
         public Guid? CreatedBy { get; set; }
         public Guid? UpdatedBy { get; set; }
         public DateTime? UpdatedAt { get; set; }
+    }
+
+    // ✅ سجل تفعيل نسخة on-premise واحدة (جهاز عيادة رئيسي واحد). يعاد
+    // استخدام سيرفر السحابة الحالي لاستضافة هذا الجدول (إضافي بالكامل، لا
+    // يمس أي جدول/endpoint حالي) تماماً كما اتفقنا — بدل بناء سيرفر تفعيل
+    // منفصل من الصفر
+    public class Activation
+    {
+        public Guid Id { get; set; }
+        public string LicenseKey { get; set; } = default!;
+        public string ClinicName { get; set; } = default!;
+        // ✅ بصمة الجهاز المرتبط حالياً بهذا الترخيص — null قبل أول تفعيل فعلي
+        public string? HardwareFingerprint { get; set; }
+        // ✅ نسخة الـ DEK (مفتاح تشفير بيانات العيادة محلياً) موثّقة هنا
+        // مشفّرة بمفتاح السيرفر نفسه (لا علاقة بجهاز العيادة) — هذا ما يسمح
+        // باستعادة حقيقية عند تعطل جهاز العيادة (انظر LicenseService محلياً)
+        public string EncryptedDataKey { get; set; } = default!;
+        public int MaxUsers { get; set; }
+        public int MaxDoctors { get; set; }
+        public int MaxPatients { get; set; }
+        public int MaxDailyMessages { get; set; }
+        public bool IsActive { get; set; } = true;
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime? LastSyncAt { get; set; }
+        public string? LastSyncIp { get; set; }
     }
 }
