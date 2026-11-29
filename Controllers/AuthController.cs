@@ -15,12 +15,14 @@ namespace ClinicSaaS.API.Controllers
         private readonly ApplicationDbContext _db;
         private readonly JwtService _jwtService;
         private readonly IConfiguration _config;
+        private readonly IRoleSeedingService _roleSeedingService;
 
-        public AuthController(ApplicationDbContext db, JwtService jwtService, IConfiguration config)
+        public AuthController(ApplicationDbContext db, JwtService jwtService, IConfiguration config, IRoleSeedingService roleSeedingService)
         {
             _db = db;
             _jwtService = jwtService;
             _config = config;
+            _roleSeedingService = roleSeedingService;
         }
 
         // ✅ هل هذا المستخدم طبيب مرتبط بقسم من نوع "طوارئ"؟ — نفس منطق إيجاد
@@ -380,123 +382,9 @@ namespace ClinicSaaS.API.Controllers
         [Authorize(Roles = "SuperAdmin")]
         public async Task<ActionResult> SeedPermissions()
         {
-            var permissions = new[]
- {
-    new { Name="patients.view",         Module="patients",      DisplayName="عرض المرضى",            Group="المرضى"       },
-    new { Name="patients.create",       Module="patients",      DisplayName="إضافة مريض",            Group="المرضى"       },
-    new { Name="patients.edit",         Module="patients",      DisplayName="تعديل مريض",            Group="المرضى"       },
-    new { Name="patients.delete",       Module="patients",      DisplayName="حذف مريض",              Group="المرضى"       },
-
-    new { Name="doctors.view",          Module="doctors",       DisplayName="عرض الأطباء",            Group="الأطباء"       },
-    new { Name="doctors.create",        Module="doctors",       DisplayName="إضافة طبيب",            Group="الأطباء"       },
-    new { Name="doctors.edit",          Module="doctors",       DisplayName="تعديل طبيب",            Group="الأطباء"       },
-    new { Name="doctors.delete",        Module="doctors",       DisplayName="حذف طبيب",              Group="الأطباء"       },
-
-    new { Name="appointments.view",     Module="appointments",  DisplayName="عرض المواعيد",          Group="المواعيد"     },
-    new { Name="appointments.create",   Module="appointments",  DisplayName="إضافة موعد",            Group="المواعيد"     },
-    new { Name="appointments.edit",     Module="appointments",  DisplayName="تعديل موعد",            Group="المواعيد"     },
-    new { Name="appointments.delete",   Module="appointments",  DisplayName="حذف موعد",              Group="المواعيد"     },
-    
-    // ✅ صلاحيات الجداول الجديدة (مفصلة)
-    new { Name="schedules.clinic.view",    Module="schedules",     DisplayName="عرض دوام العيادة",      Group="الجداول"      },
-    new { Name="schedules.clinic.add",     Module="schedules",     DisplayName="إضافة دوام عيادة",      Group="الجداول"      },
-    new { Name="schedules.clinic.edit",    Module="schedules",     DisplayName="تعديل دوام عيادة",      Group="الجداول"      },
-    new { Name="schedules.clinic.delete",  Module="schedules",     DisplayName="حذف دوام عيادة",        Group="الجداول"      },
-
-    new { Name="schedules.doctor.view",    Module="schedules",     DisplayName="عرض دوام الأطباء",      Group="الجداول"      },
-    new { Name="schedules.doctor.add",     Module="schedules",     DisplayName="إضافة دوام طبيب",       Group="الجداول"      },
-    new { Name="schedules.doctor.edit",    Module="schedules",     DisplayName="تعديل دوام طبيب",       Group="الجداول"      },
-    new { Name="schedules.doctor.delete",  Module="schedules",     DisplayName="حذف دوام طبيب",         Group="الجداول"      },
-    new { Name="schedules.doctor.editown", Module="schedules",     DisplayName="تعديل جدولي الخاص",    Group="الجداول"      },
-
-    new { Name="schedules.absence.view",   Module="schedules",     DisplayName="عرض الإجازات",         Group="الجداول"      },
-    new { Name="schedules.absence.add",    Module="schedules",     DisplayName="إضافة إجازة",          Group="الجداول"      },
-    new { Name="schedules.absence.edit",   Module="schedules",     DisplayName="تعديل إجازة",          Group="الجداول"      },
-    new { Name="schedules.absence.delete", Module="schedules",     DisplayName="حذف إجازة",            Group="الجداول"      },
-
-    new { Name="users.view",            Module="users",         DisplayName="عرض المستخدمين",        Group="المستخدمون"   },
-    new { Name="users.create",          Module="users",         DisplayName="إضافة مستخدم",          Group="المستخدمون"   },
-    new { Name="users.toggle",          Module="users",         DisplayName="تفعيل/تعطيل مستخدم",     Group="المستخدمون"   },
-
-    new { Name="departments.manage",    Module="departments",   DisplayName="إدارة الأقسام",          Group="الأقسام"       },
-
-    new { Name="settings.view",         Module="settings",      DisplayName="عرض الإعدادات",          Group="الإعدادات"     },
-    new { Name="settings.edit",         Module="settings",      DisplayName="تعديل الإعدادات",        Group="الإعدادات"     },
-
-    new { Name="subscription.view",     Module="subscription",  DisplayName="عرض الباقة الحالية",     Group="الباقة"       },
-
-    new { Name="reports.view",          Module="reports",       DisplayName="عرض التقارير",          Group="التقارير"     },
-    new { Name="reports.export",        Module="reports",       DisplayName="تصدير البيانات (طباعة/PDF/Excel)", Group="التقارير" },
-
-    new { Name="insurance.view",        Module="insurance",     DisplayName="عرض التأمين الصحي",     Group="التأمين"      },
-    new { Name="insurance.manage",      Module="insurance",     DisplayName="إدارة التأمين الصحي",   Group="التأمين"      },
-
-    new { Name="payments.view",         Module="payments",      DisplayName="المدفوعات",             Group="المدفوعات"   },
-    new { Name="payments.manage",       Module="payments",      DisplayName="إدارة المدفوعات",       Group="المدفوعات"   },
-
-    new { Name="invoices.manage",       Module="invoices",      DisplayName="إدارة الفواتير",        Group="الفواتير"     },
-
-    new { Name="staff.view",            Module="staff",         DisplayName="فريق العمل",            Group="فريق العمل"   },
-    new { Name="staff.manage",          Module="staff",         DisplayName="إدارة فريق العمل",      Group="فريق العمل"   },
-    new { Name="staff.viewsalary",      Module="staff",         DisplayName="عرض الراتب",            Group="فريق العمل"   },
-
-    new { Name="queue.manage",          Module="queue",         DisplayName="إدارة الطابور",         Group="الطابور"      },
-
-    // ✅ صلاحيات مخصّصة للطوارئ — منفصلة عن queue.manage عشان تقدر تعطي موظف
-    // الاستقبال صلاحية تسجيل الدخول فقط، بدون صلاحية إدارة الحالة كاملة (قراءات/إجراءات/خروج)
-    new { Name="emergency.checkin",     Module="emergency",     DisplayName="تسجيل دخول الطوارئ",    Group="الطوارئ"      },
-    new { Name="emergency.manage",      Module="emergency",     DisplayName="إدارة لوحة ومتابعة الطوارئ", Group="الطوارئ" },
-    // ✅ بدون هذي، الحالة تُقفل كلياً بمجرد تسجيل الخروج (زي ما كانت من قبل) —
-    // هذي الصلاحية تفتح تعديل محدود (قراءات/تشخيص/إجراءات) حتى بعد الخروج، لتصحيح
-    // خطأ أو توثيق شي نُسي، بدون ما تكون متاحة افتراضياً لكل من يملك emergency.manage
-    new { Name="emergency.editdischarged", Module="emergency",   DisplayName="تعديل حالة طوارئ بعد الخروج", Group="الطوارئ" },
-
-    // ✅ طلب تحليل مخبري متاح لأي حدا يقدر يوثّق زيارة (visitnotes.create) —
-    // هذي بس لقسم المختبر نفسه: شوف قائمة الطلبات ونفّذها وارفع النتيجة
-    new { Name="lab.manage",            Module="lab",            DisplayName="إدارة طلبات المختبر",    Group="المختبر"      },
-    // ✅ الوصفة نص حر موجود أصلاً بملاحظة الزيارة — هذي بس تتيح لقسم الصيدلية
-    // يشوف قائمة الوصفات غير المصروفة ويعلّمها "تم الصرف"، بدون نظام مخزون
-    new { Name="pharmacy.manage",       Module="pharmacy",       DisplayName="إدارة صرف الوصفات",      Group="الصيدلية"     },
-    // ✅ نفس كيان/تحكّم طلب المختبر، بس Category="radiology" — قسم الأشعة
-    // يشوف طلباته فقط وينفّذها (يبدأ، يرفع نتيجة/صورة، يلغي)
-    new { Name="radiology.manage",      Module="radiology",      DisplayName="إدارة طلبات الأشعة",     Group="الأشعة"       },
-    // ✅ تسجيل العلامات الحيوية قبل دخول الطبيب — يكتب فقط حقول العلامات
-    // الحيوية بملاحظة الزيارة (BP/سكر/نبض/تنفس)، بدون صلاحية التشخيص/الوصفة
-    new { Name="nursing.manage",        Module="nursing",        DisplayName="تسجيل العلامات الحيوية", Group="التمريض"      },
-
-    new { Name="visitnotes.view",       Module="visitnotes",    DisplayName="عرض ملاحظات الزيارة",    Group="ملاحظات الزيارة" },
-    new { Name="visitnotes.create",     Module="visitnotes",    DisplayName="إضافة ملاحظة زيارة",     Group="ملاحظات الزيارة" },
-    new { Name="visitnotes.edit",       Module="visitnotes",    DisplayName="تعديل ملاحظة زيارة",     Group="ملاحظات الزيارة" },
-
-    new { Name="treatmenttemplates.manage", Module="treatmenttemplates", DisplayName="إدارة قوالب الزيارة", Group="قوالب الزيارة" },
-    new { Name="diagnosistemplates.manage", Module="diagnosistemplates", DisplayName="إدارة اقتراحات التشخيص والأدوية", Group="قوالب الزيارة" },
-    new { Name="procedures.manage", Module="procedures", DisplayName="إدارة كتالوج الإجراءات", Group="قوالب الزيارة" },
-
-    new { Name="settlements.manage", Module="settlements", DisplayName="إدارة التسويات المالية", Group="التسويات المالية" },
-
-    new { Name="daily.view",         Module="daily",       DisplayName="جدول اليوم",              Group="جدول اليوم" },
-};
-
-            int added = 0;
-            foreach (var p in permissions)
-            {
-                var exists = await _db.Permissions.AnyAsync(x => x.Name == p.Name);
-                if (!exists)
-                {
-                    _db.Permissions.Add(new Permission
-                    {
-                        Id = Guid.NewGuid(),
-                        Name = p.Name,
-                        Module = p.Module,
-                        DisplayName = p.DisplayName,
-                        Group = p.Group,
-                        IsActive = true,
-                    });
-                    added++;
-                }
-            }
-            await _db.SaveChangesAsync();
+            var added = await _roleSeedingService.SeedCorePermissions();
             return Ok($"تم إنشاء {added} صلاحية بنجاح");
         }
+
     }
 }
