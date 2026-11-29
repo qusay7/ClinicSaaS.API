@@ -4,12 +4,14 @@ using ClinicSaaS.API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ClinicSaaS.API.Filters;
 
 namespace ClinicSaaS.API.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
     [Authorize]
+    [RequireActiveSubscription]
     public class TreatmentPlansController : ControllerBase
     {
         private readonly ApplicationDbContext _db;
@@ -143,6 +145,7 @@ namespace ClinicSaaS.API.Controllers
         // بنفس نمط departments/seed-defaults و roles/seed-defaults. آمن التكرار.
         [HttpPost("templates/seed-defaults/{clinicId}")]
         [Authorize(Roles = "SuperAdmin,ClinicAdmin")]
+        [RequireActiveSubscription]
         public async Task<ActionResult> SeedDefaultTemplates(
             Guid clinicId,
             [FromServices] ITreatmentTemplateSeedingService seedingService,
