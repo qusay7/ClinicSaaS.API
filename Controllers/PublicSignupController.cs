@@ -138,8 +138,14 @@ namespace ClinicSaaS.API.Controllers
             };
 
             // ✅ اسم المستخدم/البريد مبنيان على النطاق الفرعي (علني، غير سرّي أصلاً)،
-            // لكن كلمة المرور عشوائية حقيقية — غير قابلة للاستنتاج من رابط العيادة
-            var username = subdomain;
+            // لكن كلمة المرور عشوائية حقيقية — غير قابلة للاستنتاج من رابط العيادة.
+            // ✅ نزيل أي حرف غير إنجليزي/رقم (خصوصاً "-") — شاشة تعديل المستخدم
+            // (EditUser/AddUser) ترفض أي اسم مستخدم فيه غير ذلك، فكان يصير مستحيل
+            // تعديل حساب المدير/الطبيب/الاستقبال المُنشأ تلقائياً عند التسجيل بدون
+            // تغيير اسم المستخدم أولاً. الـ subdomain نفسه يبقى بشرطاته كما هو
+            // (يُستخدم برابط العيادة بالويب، حيث الشرطة مقبولة ومفيدة للقراءة)
+            var usernameBase = System.Text.RegularExpressions.Regex.Replace(subdomain, "[^a-zA-Z0-9]", "");
+            var username = usernameBase;
             var generatedPassword = PasswordGenerator.Generate();
 
             var adminUser = new User
@@ -169,7 +175,7 @@ namespace ClinicSaaS.API.Controllers
                 // يدوياً قبل أي استخدام فعلي. يملآن حصة الخطة التجريبية بالضبط
                 // (MaxUsers=3: مدير+طبيب+استقبال، MaxDoctors=1)
                 var doctorPassword = PasswordGenerator.Generate();
-                var doctorUsername = $"{subdomain}-doctor";
+                var doctorUsername = $"{usernameBase}doctor";
                 var doctorUser = new User
                 {
                     Id = Guid.NewGuid(),
@@ -214,7 +220,7 @@ namespace ClinicSaaS.API.Controllers
                 });
 
                 var receptionistPassword = PasswordGenerator.Generate();
-                var receptionistUsername = $"{subdomain}-reception";
+                var receptionistUsername = $"{usernameBase}reception";
                 var receptionistUser = new User
                 {
                     Id = Guid.NewGuid(),
