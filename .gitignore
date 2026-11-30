@@ -3,3 +3,4 @@ obj/
 .vs/
 uploads/
 appsettings.Development.json
+onprem-package/
