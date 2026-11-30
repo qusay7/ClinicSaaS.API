@@ -25,6 +25,7 @@ namespace ClinicSaaS.API.Controllers
         private readonly IDepartmentSeedingService _departmentSeedingService;
         private readonly ITreatmentTemplateSeedingService _treatmentTemplateSeedingService;
         private readonly IEmailService _emailService;
+        private readonly IConfiguration _config;
         private readonly ILogger<PublicSignupController> _logger;
 
         // ✅ اسم ثابت يحدد "خطة التجربة المجانية" — تُزرع تلقائياً عند بدء
@@ -47,6 +48,7 @@ namespace ClinicSaaS.API.Controllers
             IDepartmentSeedingService departmentSeedingService,
             ITreatmentTemplateSeedingService treatmentTemplateSeedingService,
             IEmailService emailService,
+            IConfiguration config,
             ILogger<PublicSignupController> logger)
         {
             _db = db;
@@ -55,7 +57,18 @@ namespace ClinicSaaS.API.Controllers
             _departmentSeedingService = departmentSeedingService;
             _treatmentTemplateSeedingService = treatmentTemplateSeedingService;
             _emailService = emailService;
+            _config = config;
             _logger = logger;
+        }
+
+        // ✅ نسخة on-premise: هل توجد عيادة بهذا التثبيت أصلاً؟ — الواجهة تستخدمها
+        // لتقرير التوجيه (شاشة إعداد أول عيادة، أو تسجيل الدخول مباشرة). بلا أي
+        // بيانات حساسة (مجرد true/false)، فلا ضرر من كشفها بلا مصادقة
+        [HttpGet("clinic-exists")]
+        public async Task<ActionResult> ClinicExists()
+        {
+            var exists = await _db.Clinics.AnyAsync();
+            return Ok(new { exists });
         }
 
         private static string Msg(string lang, string ar, string en) => lang == "ar" ? ar : en;
@@ -65,6 +78,17 @@ namespace ClinicSaaS.API.Controllers
         [EnableRateLimiting("signup")]
         public async Task<ActionResult<PublicSignupResponseDto>> Signup([FromBody] PublicSignupDto dto, [FromQuery] string lang = "ar")
         {
+            // ✅ نسخة on-premise: ترخيص واحد = عيادة واحدة بالتصميم (انظر خطة
+            // الترخيص/التفعيل) — نمنع إنشاء عيادة ثانية على نفس التثبيت حتى لو
+            // استُدعي هذا الـ endpoint مباشرة (لا نكتفي بإخفاء الزر بالواجهة فقط)
+            var isOnPremise = _config["Deployment:Mode"] == "OnPremise";
+            if (isOnPremise && await _db.Clinics.AnyAsync())
+            {
+                return Conflict(Msg(lang,
+                    "هذا التثبيت المحلي مرتبط بعيادة واحدة بالفعل",
+                    "This on-premise installation is already linked to a clinic"));
+            }
+
             if (string.IsNullOrWhiteSpace(dto.ClinicName))
                 return BadRequest(Msg(lang, "اسم العيادة مطلوب", "Clinic name is required"));
 

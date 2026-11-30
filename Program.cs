@@ -271,11 +271,18 @@ using (var scope = app.Services.CreateScope())
         logger.LogInformation("🌱 بدء تعبئة البيانات...");
 
         // 1️⃣ تحقق من الاتصال بقاعدة البيانات
-        var canConnect = await db.Database.CanConnectAsync();
-        if (!canConnect)
+        // ✅ CanConnectAsync() يبلع أي DbException داخلياً ويُرجع false فقط،
+        // فكنا نفقد رسالة الخطأ الحقيقية (مثلاً سبب فشل SQLite بالضبط). نفتح
+        // الاتصال مباشرة هنا بدلاً منها لنُسجّل تفاصيل الاستثناء الفعلي
+        try
         {
-            logger.LogError("❌ لا يمكن الاتصال بقاعدة البيانات!");
-            throw new Exception("Database connection failed");
+            await db.Database.OpenConnectionAsync();
+            await db.Database.CloseConnectionAsync();
+        }
+        catch (Exception connEx)
+        {
+            logger.LogError(connEx, "❌ لا يمكن الاتصال بقاعدة البيانات!");
+            throw new Exception("Database connection failed", connEx);
         }
         logger.LogInformation("✅ الاتصال بقاعدة البيانات نجح");
 
@@ -374,6 +381,10 @@ using (var scope = app.Services.CreateScope())
     catch (Exception ex)
     {
         logger.LogError($"❌ خطأ أثناء تعبئة البيانات: {ex.Message}");
+        if (ex.InnerException != null)
+        {
+            logger.LogError($"   السبب الحقيقي (InnerException): {ex.InnerException.Message}");
+        }
         logger.LogError($"Stack Trace: {ex.StackTrace}");
         // لا نرمي الاستثناء — اترك التطبيق يشتغل حتى لو الـ seeding فشل
     }
