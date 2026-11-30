@@ -57,6 +57,71 @@ namespace ClinicSaaS.API.Controllers
             => lang == "ar" ? ar : en;
 
         // GET: api/appointments?date=&doctorId=
+        // ✅ منطق الصلاحية/النطاق المشترك بين GetAll وExport والنسخة المُرقَّمة الجديدة
+        // — null يعني "غير مصرَّح" (لا عيادة مرتبطة بالمستخدم)
+        private async Task<IQueryable<Appointment>?> GetScopedQueryAsync()
+        {
+            var query = _db.Appointments.Where(a => !a.IsDeleted);
+
+            if (_clinicContext.IsCompanyStaff) return query;
+
+            if (_clinicContext.ClinicId == null) return null;
+
+            query = query.Where(a => a.ClinicId == _clinicContext.ClinicId);
+
+            if (_clinicContext.Role == "Doctor")
+            {
+                var doctorRecord = await _db.Doctors
+                    .FirstOrDefaultAsync(d => d.UserId == _clinicContext.UserId
+                        && d.ClinicId == _clinicContext.ClinicId
+                        && !d.IsDeleted);
+
+                query = doctorRecord != null
+                    ? query.Where(a => a.DoctorId == doctorRecord.Id)
+                    : query.Where(a => false);
+            }
+
+            return query;
+        }
+
+        // ✅ فلاتر مشتركة بين /paged و/stats — حالة، بحث باسم/رقم المريض،
+        // بحث باسم الطبيب، ومدى تاريخ. بدون أي مدى تاريخ، نفرض السنة الحالية
+        // فقط افتراضياً (نفس آلية الأرشفة المطبَّقة بـGetAll)
+        private static IQueryable<Appointment> ApplyPagedFilters(
+            IQueryable<Appointment> query, string? status, string? search,
+            string? doctorName, DateTime? dateFrom, DateTime? dateTo)
+        {
+            if (!string.IsNullOrWhiteSpace(status) && status != "all_status")
+                query = query.Where(a => a.Status == status);
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim();
+                query = long.TryParse(term, out var numericTerm)
+                    ? query.Where(a => a.Patient.FullName.Contains(term) || a.Patient.PatientNumber == numericTerm)
+                    : query.Where(a => a.Patient.FullName.Contains(term));
+            }
+
+            if (!string.IsNullOrWhiteSpace(doctorName))
+            {
+                var term = doctorName.Trim();
+                query = query.Where(a => a.Doctor != null && a.Doctor.FullName.Contains(term));
+            }
+
+            if (dateFrom.HasValue)
+                query = query.Where(a => a.AppointmentDate >= dateFrom.Value);
+            if (dateTo.HasValue)
+                query = query.Where(a => a.AppointmentDate <= dateTo.Value);
+
+            if (!dateFrom.HasValue && !dateTo.HasValue)
+            {
+                var currentYearStart = new DateTime(DateTime.UtcNow.Year, 1, 1);
+                query = query.Where(a => a.AppointmentDate >= currentYearStart);
+            }
+
+            return query;
+        }
+
         [HttpGet]
         public async Task<ActionResult<IEnumerable<AppointmentResponseDto>>> GetAll(
             [FromQuery] DateTime? date, [FromQuery] Guid? doctorId,
@@ -138,6 +203,77 @@ namespace ClinicSaaS.API.Controllers
             }).ToList();
 
             return Ok(result);
+        }
+
+        // ✅ GET: api/appointments/paged?page=&pageSize=&status=&search=&doctorName=&dateFrom=&dateTo=
+        // النسخة المُرقَّمة فعلياً بالسيرفر — تستخدمها شاشة المواعيد الرئيسية فقط
+        // (بدل تحميل كل مواعيد السنة الحالية دفعة وحدة والفلترة بالمتصفح،
+        // كان يسبب ~27 ثانية استجابة تحت الحمل المتزامن)
+        [HttpGet("paged")]
+        public async Task<ActionResult> GetPaged(
+            [FromQuery] int page = 1, [FromQuery] int pageSize = 50,
+            [FromQuery] string? status = null, [FromQuery] string? search = null,
+            [FromQuery] string? doctorName = null,
+            [FromQuery] DateTime? dateFrom = null, [FromQuery] DateTime? dateTo = null)
+        {
+            var query = await GetScopedQueryAsync();
+            if (query == null) return Unauthorized("لا توجد عيادة مرتبطة بهذا المستخدم");
+
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, 200);
+            query = ApplyPagedFilters(query, status, search, doctorName, dateFrom, dateTo);
+
+            var totalCount = await query.CountAsync();
+
+            var appointments = await query
+                .OrderByDescending(a => a.AppointmentDate)
+                .Include(a => a.Patient)
+                .Include(a => a.Doctor)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync();
+
+            var appointmentIds = appointments.Select(a => a.Id).ToList();
+            var payments = await _db.PaymentDetails
+                .Where(p => p.AppointmentId != null && appointmentIds.Contains(p.AppointmentId.Value))
+                .ToListAsync();
+            var paymentLookup = payments.ToDictionary(p => p.AppointmentId!.Value, p => p);
+
+            var items = appointments.Select(a =>
+            {
+                var dto = ToResponse(a);
+                if (paymentLookup.TryGetValue(a.Id, out var payment))
+                {
+                    dto.IsPaid = payment.IsPaid;
+                    dto.AmountPaid = payment.AmountPaid;
+                    dto.PatientBalance = payment.PatientBalance;
+                }
+                return dto;
+            }).ToList();
+
+            return Ok(new { items, totalCount, page, pageSize });
+        }
+
+        // ✅ GET: api/appointments/stats — إحصائيات مجمَّعة بالسيرفر (COUNT/SUM) عن
+        // كل النتائج المطابقة لنفس فلاتر /paged، وليس الصفحة الحالية فقط
+        [HttpGet("stats")]
+        public async Task<ActionResult> GetAppointmentStats(
+            [FromQuery] string? status = null, [FromQuery] string? search = null,
+            [FromQuery] string? doctorName = null,
+            [FromQuery] DateTime? dateFrom = null, [FromQuery] DateTime? dateTo = null)
+        {
+            var query = await GetScopedQueryAsync();
+            if (query == null) return Unauthorized("لا توجد عيادة مرتبطة بهذا المستخدم");
+
+            query = ApplyPagedFilters(query, status, search, doctorName, dateFrom, dateTo);
+
+            var totalCount = await query.CountAsync();
+            var completedCount = await query.CountAsync(a => a.Status == "completed");
+            var cancelledCount = await query.CountAsync(a => a.Status == "cancelled");
+            var remainingCount = await query.CountAsync(a => a.Status == "scheduled" || a.Status == "confirmed");
+            var completedRevenue = await query.Where(a => a.Status == "completed").SumAsync(a => a.Price ?? 0);
+
+            return Ok(new { totalCount, completedCount, remainingCount, cancelledCount, completedRevenue });
         }
 
         // ✅ GET: api/appointments/export?format=pdf|excel&date=&doctorId=&patientId=&dateFrom=
