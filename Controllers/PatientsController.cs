@@ -347,9 +347,18 @@ namespace ClinicSaaS.API.Controllers
                 return CreatedAtAction(nameof(GetById), new { id = fixedPatient.Id }, ToResponse(fixedPatient));
             }
 
-            const int maxRetries = 3;
+            // ✅ 3 محاولات فقط + فحص MAX(PatientNumber) خارج الـ try كانت تفشل
+            // بكثرة (~50%) تحت تزامن عالٍ (اختبار حمل: 25 طلب متزامن/عيادة):
+            // القراءة نفسها قد تتعارض (deadlock) مع إدخالات متزامنة أخرى لنفس
+            // العيادة، وهذا استثناء SqlException خام يهرب تماماً من try/catch
+            // أسفله (كان يبدأ بعد القراءة لا قبلها) فيظهر كخطأ 500 عام بدل
+            // المحاولة التالية. رفعنا المحاولات + أضفنا تأخير عشوائي قصير
+            // (jitter) بين كل محاولة لتفريق المتزامنين بدل تصادمهم بنفس اللحظة
+            const int maxRetries = 8;
             for (int attempt = 1; attempt <= maxRetries; attempt++)
             {
+                try
+                {
                 var patientNumber = await _db.Patients
                     .AnyAsync(p => p.ClinicId == _clinicContext.ClinicId)
                     ? await _db.Patients
@@ -387,21 +396,31 @@ namespace ClinicSaaS.API.Controllers
 
                 _db.Patients.Add(patient);
 
-                try
-                {
                     await _db.SaveChangesAsync();
                     await CheckPatientQuotaAlert(patient.ClinicId);
                     return CreatedAtAction(nameof(GetById), new { id = patient.Id }, ToResponse(patient));
                 }
-                catch (DbUpdateException) when (attempt < maxRetries)
+                catch (Exception ex) when (attempt < maxRetries && IsTransientNumberConflict(ex))
                 {
-                    // تعارض على PatientNumber — أزل التتبع وحاول مرة أخرى برقم جديد
-                    _db.Entry(patient).State = EntityState.Detached;
+                    // تعارض على PatientNumber أو deadlock وقت القراءة/الحفظ —
+                    // أزل التتبع وحاول مرة أخرى برقم جديد، بعد تأخير عشوائي
+                    // قصير لتفريق المتزامنين بدل تصادمهم بنفس اللحظة مجدداً
+                    foreach (var entry in _db.ChangeTracker.Entries().ToList())
+                        entry.State = EntityState.Detached;
+                    await Task.Delay(Random.Shared.Next(10, 80));
                 }
             }
 
             return Conflict("تعذر إنشاء رقم مريض فريد، يرجى المحاولة مرة أخرى");
         }
+
+        // ✅ DbUpdateException = تعارض فريد عادي (unique constraint). SqlException
+        // رقم 1205 = deadlock حقيقي بقاعدة البيانات — لوحظ يحدث فعلياً على قراءة
+        // MAX(PatientNumber) نفسها تحت تزامن عالٍ (اختبار حمل)، وهو استثناء خام
+        // غير مغلَّف بـDbUpdateException لأنه لا يحدث أثناء SaveChanges
+        private static bool IsTransientNumberConflict(Exception ex) =>
+            ex is DbUpdateException ||
+            ex is Microsoft.Data.SqlClient.SqlException sqlEx && sqlEx.Number == 1205;
 
         // ✅ ينبّه بجرس الواجهة عند اقتراب عدد المرضى من حد الخطة (85%+) — مرة واحدة
         // فقط لحد ما يُقرأ التنبيه، عشان ما يتكرر مع كل مريض جديد
