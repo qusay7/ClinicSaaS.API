@@ -44,52 +44,134 @@ namespace ClinicSaaS.API.Controllers
             return System.IO.File.Exists(fullPath) ? fullPath : null;
         }
 
-        // GET: api/patients
-        [HttpGet]
-        public async Task<ActionResult<IEnumerable<PatientResponseDto>>> GetAll()
+        // ✅ منطق الصلاحية/النطاق المشترك بين GetAll وExport والنسخة المُرقَّمة الجديدة
+        // — null يعني "غير مصرَّح" (لا عيادة مرتبطة بالمستخدم)
+        private async Task<IQueryable<Patient>?> GetScopedQueryAsync()
         {
             var query = _db.Patients.Where(p => !p.IsDeleted);
 
-            if (!_clinicContext.IsCompanyStaff)
+            if (_clinicContext.IsCompanyStaff) return query;
+
+            if (_clinicContext.ClinicId == null) return null;
+
+            query = query.Where(p => p.ClinicId == _clinicContext.ClinicId);
+
+            // ✅ الطبيب يرى فقط مرضى مواعيده
+            if (_clinicContext.Role == "Doctor")
             {
-                if (_clinicContext.ClinicId == null)
-                    return Unauthorized("لا توجد عيادة مرتبطة بهذا المستخدم");
+                var doctorRecord = await _db.Doctors
+                    .FirstOrDefaultAsync(d => d.UserId == _clinicContext.UserId
+                        && d.ClinicId == _clinicContext.ClinicId
+                        && !d.IsDeleted);
 
-                query = query.Where(p => p.ClinicId == _clinicContext.ClinicId);
+                if (doctorRecord == null) return query.Where(p => false);
 
-                // ✅ الطبيب يرى فقط مرضى مواعيده
-                // ✅ الصحيح — يبحث بـ Doctor.UserId
-                if (_clinicContext.Role == "Doctor")
-                {
-                    var doctorRecord = await _db.Doctors
-                        .FirstOrDefaultAsync(d => d.UserId == _clinicContext.UserId
-                            && d.ClinicId == _clinicContext.ClinicId
-                            && !d.IsDeleted);
+                var patientIds = await _db.Appointments
+                    .Where(a => a.DoctorId == doctorRecord.Id
+                        && a.ClinicId == _clinicContext.ClinicId
+                        && !a.IsDeleted)
+                    .Select(a => a.PatientId)
+                    .Distinct()
+                    .ToListAsync();
 
-                    if (doctorRecord != null)
-                    {
-                        var patientIds = await _db.Appointments
-                            .Where(a => a.DoctorId == doctorRecord.Id  // ✅ doctorRecord.Id وليس UserId
-                                && a.ClinicId == _clinicContext.ClinicId
-                                && !a.IsDeleted)
-                            .Select(a => a.PatientId)
-                            .Distinct()
-                            .ToListAsync();
-
-                        query = query.Where(p => patientIds.Contains(p.Id));
-                    }
-                    else
-                    {
-                        return Ok(new List<PatientResponseDto>());
-                    }
-                }
+                query = query.Where(p => patientIds.Contains(p.Id));
             }
+
+            return query;
+        }
+
+        private static IQueryable<Patient> ApplySearch(IQueryable<Patient> query, string? search)
+        {
+            if (string.IsNullOrWhiteSpace(search)) return query;
+
+            var term = search.Trim();
+            if (long.TryParse(term, out var numericTerm))
+            {
+                return query.Where(p =>
+                    p.FullName.Contains(term) ||
+                    (p.Phone != null && p.Phone.Contains(term)) ||
+                    (p.NationalId != null && p.NationalId.Contains(term)) ||
+                    p.PatientNumber == numericTerm);
+            }
+
+            return query.Where(p =>
+                p.FullName.Contains(term) ||
+                (p.Phone != null && p.Phone.Contains(term)) ||
+                (p.NationalId != null && p.NationalId.Contains(term)));
+        }
+
+        // GET: api/patients
+        // ✅ يبقى بلا ترقيم صفحات عمداً — تعتمد عليه شاشات الاختيار السريع
+        // (إضافة موعد، الطوارئ، الزيارة السريعة...) بوصفه القائمة الكاملة لاختيار مريض
+        [HttpGet]
+        public async Task<ActionResult<IEnumerable<PatientResponseDto>>> GetAll()
+        {
+            var query = await GetScopedQueryAsync();
+            if (query == null) return Unauthorized("لا توجد عيادة مرتبطة بهذا المستخدم");
 
             var patients = await query
                 .OrderByDescending(p => p.CreatedAt)
                 .ToListAsync();
 
             return Ok(patients.Select(p => ToResponse(p)).ToList());
+        }
+
+        // ✅ GET: api/patients/paged?page=1&pageSize=50&search=...
+        // النسخة المُرقَّمة فعلياً بالسيرفر — تستخدمها شاشة قائمة المرضى الرئيسية
+        // فقط، بدل تحميل كل المرضى دفعة وحدة (كان يسبب بطء شديد تحت الحمل
+        // المتزامن: ~13-16 ثانية لكل طلب مع ~3000 مريض بعيادة واحدة)
+        [HttpGet("paged")]
+        public async Task<ActionResult> GetPaged([FromQuery] int page = 1, [FromQuery] int pageSize = 50, [FromQuery] string? search = null)
+        {
+            var query = await GetScopedQueryAsync();
+            if (query == null) return Unauthorized("لا توجد عيادة مرتبطة بهذا المستخدم");
+
+            page = Math.Max(1, page);
+            pageSize = Math.Clamp(pageSize, 1, 200);
+            query = ApplySearch(query, search);
+
+            var totalCount = await query.CountAsync();
+
+            var patients = await query
+                .OrderByDescending(p => p.CreatedAt)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync();
+
+            return Ok(new
+            {
+                items = patients.Select(p => ToResponse(p)).ToList(),
+                totalCount,
+                page,
+                pageSize,
+            });
+        }
+
+        // ✅ GET: api/patients/stats?search=... — إحصائيات مجمَّعة بالسيرفر (COUNT/AVG)
+        // عن كل النتائج المطابقة (وليس الصفحة الحالية فقط)، بلا تحميل أي صفوف
+        [HttpGet("stats")]
+        public async Task<ActionResult> GetStats([FromQuery] string? search = null)
+        {
+            var query = await GetScopedQueryAsync();
+            if (query == null) return Unauthorized("لا توجد عيادة مرتبطة بهذا المستخدم");
+
+            query = ApplySearch(query, search);
+
+            var totalCount = await query.CountAsync();
+            var maleCount = await query.CountAsync(p => p.Gender == "male" || p.Gender == "ذكر");
+            var femaleCount = await query.CountAsync(p => p.Gender == "female" || p.Gender == "أنثى");
+            var avgAge = await query
+                .Where(p => p.DateOfBirth != null)
+                .Select(p => (double?)EF.Functions.DateDiffYear(p.DateOfBirth!.Value, DateTime.UtcNow))
+                .AverageAsync();
+
+            return Ok(new
+            {
+                totalCount,
+                maleCount,
+                femaleCount,
+                avgAge = avgAge.HasValue ? Math.Round(avgAge.Value) : (double?)null,
+            });
         }
 
         // ✅ GET: api/patients/export?format=pdf|excel
