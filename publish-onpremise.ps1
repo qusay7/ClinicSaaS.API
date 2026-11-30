@@ -22,6 +22,12 @@ Step "بناء الباك إند (self-contained, win-x64)"
 dotnet publish "$PSScriptRoot\ClinicSaaS.API.csproj" -c Release --self-contained -r win-x64 -o $OutDir
 if ($LASTEXITCODE -ne 0) { Write-Host "فشل بناء الباك إند" -ForegroundColor Red; exit 1 }
 
+# ✅ dotnet SDK ينسخ تلقائياً أي appsettings*.json بجذر المشروع لمجلد النشر،
+# بغض النظر عن البيئة المستهدفة — هذا يُسرّب appsettings.Development.json
+# (فيه connection string محلي + كلمة سر بريد SMTP حقيقية) لكل تثبيت عيادة.
+# لا حاجة له إطلاقاً بنسخة on-premise (Deployment:Mode يُقرأ من appsettings.OnPremise.json فقط)
+Remove-Item (Join-Path $OutDir "appsettings.Development.json") -Force -ErrorAction SilentlyContinue
+
 Step "بناء الفرونت إند (وضع on-premise)"
 if (-not (Test-Path $FrontendRepo)) {
     Write-Host "مستودع الفرونت إند غير موجود بالمسار: $FrontendRepo — مرّر -FrontendRepo بالمسار الصحيح" -ForegroundColor Red
