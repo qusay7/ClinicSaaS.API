@@ -212,12 +212,16 @@ namespace ClinicSaaS.API.Controllers
             return Ok();
         }
 
+        private const string LicenseKeyAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
         private static string GenerateLicenseKey()
         {
             // ✅ شكل سهل القراءة/الإدخال اليدوي عند التفعيل بلا إنترنت مستقبلاً
-            var bytes = RandomNumberGenerator.GetBytes(15);
-            var b32 = Convert.ToBase64String(bytes).Replace("+", "").Replace("/", "").Replace("=", "").ToUpperInvariant();
-            return string.Join("-", Enumerable.Range(0, 4).Select(i => b32.Substring(i * 5, 5)));
+            // — طول ثابت مضمون 20 حرفاً دائماً (لا يعتمد على حذف أحرف +/ من
+            // Base64 كما كان سابقاً، وهذا كان يُقصّر الناتج أحياناً ويُسقط
+            // الكود بخطأ 500 عشوائي عند /issue بنسبة ~45% من المحاولات)
+            var raw = RandomNumberGenerator.GetString(LicenseKeyAlphabet, 20);
+            return string.Join("-", Enumerable.Range(0, 4).Select(i => raw.Substring(i * 5, 5)));
         }
 
         // ✅ تشفير/فك تشفير نسخة الـ DEK الموثّقة (escrow) بمفتاح السيرفر نفسه
