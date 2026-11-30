@@ -26,6 +26,49 @@ namespace ClinicSaaS.API.Controllers
             _logger = logger;
         }
 
+        // ✅ قائمة كل تراخيص on-premice الصادرة — لوحة SuperAdmin فقط. لا نُرجع
+        // EncryptedDataKey (حساس) ولا HardwareFingerprint الكامل، فقط ما يلزم
+        // للمتابعة: هل مرتبط بجهاز، آخر مزامنة، ومن أي IP
+        [HttpGet]
+        [Authorize(Roles = "SuperAdmin")]
+        public async Task<ActionResult> List()
+        {
+            var activations = await _db.Activations
+                .OrderByDescending(a => a.CreatedAt)
+                .Select(a => new
+                {
+                    a.Id,
+                    a.LicenseKey,
+                    a.ClinicName,
+                    HasDevice = a.HardwareFingerprint != null,
+                    a.MaxUsers,
+                    a.MaxDoctors,
+                    a.MaxPatients,
+                    a.MaxDailyMessages,
+                    a.IsActive,
+                    a.CreatedAt,
+                    a.LastSyncAt,
+                    a.LastSyncIp,
+                })
+                .ToListAsync();
+
+            return Ok(activations);
+        }
+
+        // ✅ تعليق/تفعيل ترخيص (مثلاً عيادة أوقفت الدفع) — بدون حذف الصف أو
+        // فك ربط الجهاز، فقط IsActive يمنع /activate و/sync من النجاح
+        [HttpPatch("{id}/toggle")]
+        [Authorize(Roles = "SuperAdmin")]
+        public async Task<ActionResult> Toggle(Guid id)
+        {
+            var activation = await _db.Activations.FindAsync(id);
+            if (activation == null) return NotFound();
+
+            activation.IsActive = !activation.IsActive;
+            await _db.SaveChangesAsync();
+            return Ok(new { activation.IsActive });
+        }
+
         public class IssueRequest
         {
             public string ClinicName { get; set; } = default!;

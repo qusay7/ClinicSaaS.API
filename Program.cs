@@ -289,16 +289,20 @@ using (var scope = app.Services.CreateScope())
             logger.LogInformation("✅ تم إنشاء/تأكيد قاعدة بيانات SQLite المحلية");
         }
 
-        // 2️⃣ تحقق من الصلاحيات
+        // 2️⃣ تحقق من الصلاحيات وتعبئتها إن كانت غائبة
+        // ✅ سابقاً كانت تُعبَّأ فقط يدوياً عبر POST /api/auth/seed-permissions
+        // (محمي بـ SuperAdmin) — مرة واحدة على قاعدة الإنتاج السحابية. نسخة
+        // on-premise الطازجة ليس بها SuperAdmin يستدعي هذا الـ endpoint، فتبقى
+        // بلا أي صلاحيات وكل الأدوار فعلياً بلا وصول لأي شيء. الاستدعاء هنا
+        // Idempotent (يتحقق بالاسم قبل الإضافة) فهو آمن تماماً على نسخة الويب
+        // الحالية أيضاً (سيُرجع 0 دائماً لأن الصلاحيات موجودة مسبقاً)
+        var permAdded = await roleSeedingService.SeedCorePermissions();
         var permCount = await db.Permissions.CountAsync();
-        if (permCount == 0)
+        if (permAdded > 0)
         {
-            logger.LogWarning("⚠️ لم يتم العثور على صلاحيات. تأكد من تعبئة الصلاحيات أولاً.");
+            logger.LogInformation($"✅ تم إنشاء {permAdded} صلاحية أساسية جديدة");
         }
-        else
-        {
-            logger.LogInformation($"✅ عدد الصلاحيات: {permCount}");
-        }
+        logger.LogInformation($"✅ عدد الصلاحيات: {permCount}");
 
         // 3️⃣ Seed أدوار الإدارة
         logger.LogInformation("🌱 تعبئة أدوار الإدارة...");

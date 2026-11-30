@@ -9,6 +9,7 @@ namespace ClinicSaaS.API.Services
         Task<int> SeedDefaultRoles(Guid clinicId);//انشاء أدوار العيادة الافتراضية
         Task<int> SeedAdminRoles();//انشاء أدوار الادارة الافتراضية
         Task<int> SeedSchedulePermissions();//انشاء صلاحيات الجدول الافتراضية
+        Task<int> SeedCorePermissions();//انشاء كل الصلاحيات الأساسية (منقولة من AuthController.SeedPermissions)
     }
 
     public class RoleSeedingService : IRoleSeedingService
@@ -289,6 +290,133 @@ namespace ClinicSaaS.API.Services
                 throw;
             }
         }
+
+        // ✅ القائمة الأساسية الكاملة للصلاحيات — نفس القائمة التي كانت فقط بـ
+        // AuthController.SeedPermissions (endpoint يدوي محمي بـ SuperAdmin، استُخدم
+        // مرة واحدة على قاعدة الإنتاج السحابية). نقلناها هنا لتُستدعى تلقائياً من
+        // Program.cs عند بدء التشغيل — ضرورية لنسخة on-premise الطازجة التي لا
+        // يوجد بها SuperAdmin ليستدعي الـ endpoint يدوياً أصلاً
+        private static readonly (string Name, string Module, string DisplayName, string Group)[] CorePermissions = new[]
+        {
+            ("patients.view",         "patients",      "عرض المرضى",            "المرضى"),
+            ("patients.create",       "patients",      "إضافة مريض",            "المرضى"),
+            ("patients.edit",         "patients",      "تعديل مريض",            "المرضى"),
+            ("patients.delete",       "patients",      "حذف مريض",              "المرضى"),
+
+            ("doctors.view",          "doctors",       "عرض الأطباء",            "الأطباء"),
+            ("doctors.create",        "doctors",       "إضافة طبيب",            "الأطباء"),
+            ("doctors.edit",          "doctors",       "تعديل طبيب",            "الأطباء"),
+            ("doctors.delete",        "doctors",       "حذف طبيب",              "الأطباء"),
+
+            ("appointments.view",     "appointments",  "عرض المواعيد",          "المواعيد"),
+            ("appointments.create",   "appointments",  "إضافة موعد",            "المواعيد"),
+            ("appointments.edit",     "appointments",  "تعديل موعد",            "المواعيد"),
+            ("appointments.delete",   "appointments",  "حذف موعد",              "المواعيد"),
+
+            ("schedules.clinic.view",    "schedules",     "عرض دوام العيادة",      "الجداول"),
+            ("schedules.clinic.add",     "schedules",     "إضافة دوام عيادة",      "الجداول"),
+            ("schedules.clinic.edit",    "schedules",     "تعديل دوام عيادة",      "الجداول"),
+            ("schedules.clinic.delete",  "schedules",     "حذف دوام عيادة",        "الجداول"),
+
+            ("schedules.doctor.view",    "schedules",     "عرض دوام الأطباء",      "الجداول"),
+            ("schedules.doctor.add",     "schedules",     "إضافة دوام طبيب",       "الجداول"),
+            ("schedules.doctor.edit",    "schedules",     "تعديل دوام طبيب",       "الجداول"),
+            ("schedules.doctor.delete",  "schedules",     "حذف دوام طبيب",         "الجداول"),
+            ("schedules.doctor.editown", "schedules",     "تعديل جدولي الخاص",    "الجداول"),
+
+            ("schedules.absence.view",   "schedules",     "عرض الإجازات",         "الجداول"),
+            ("schedules.absence.add",    "schedules",     "إضافة إجازة",          "الجداول"),
+            ("schedules.absence.edit",   "schedules",     "تعديل إجازة",          "الجداول"),
+            ("schedules.absence.delete", "schedules",     "حذف إجازة",            "الجداول"),
+
+            ("users.view",            "users",         "عرض المستخدمين",        "المستخدمون"),
+            ("users.create",          "users",         "إضافة مستخدم",          "المستخدمون"),
+            ("users.toggle",          "users",         "تفعيل/تعطيل مستخدم",     "المستخدمون"),
+
+            ("departments.manage",    "departments",   "إدارة الأقسام",          "الأقسام"),
+
+            ("settings.view",         "settings",      "عرض الإعدادات",          "الإعدادات"),
+            ("settings.edit",         "settings",      "تعديل الإعدادات",        "الإعدادات"),
+
+            ("subscription.view",     "subscription",  "عرض الباقة الحالية",     "الباقة"),
+
+            ("reports.view",          "reports",       "عرض التقارير",          "التقارير"),
+            ("reports.export",        "reports",       "تصدير البيانات (طباعة/PDF/Excel)", "التقارير"),
+
+            ("insurance.view",        "insurance",     "عرض التأمين الصحي",     "التأمين"),
+            ("insurance.manage",      "insurance",     "إدارة التأمين الصحي",   "التأمين"),
+
+            ("payments.view",         "payments",      "المدفوعات",             "المدفوعات"),
+            ("payments.manage",       "payments",      "إدارة المدفوعات",       "المدفوعات"),
+
+            ("invoices.manage",       "invoices",      "إدارة الفواتير",        "الفواتير"),
+
+            ("staff.view",            "staff",         "فريق العمل",            "فريق العمل"),
+            ("staff.manage",          "staff",         "إدارة فريق العمل",      "فريق العمل"),
+            ("staff.viewsalary",      "staff",         "عرض الراتب",            "فريق العمل"),
+
+            ("queue.manage",          "queue",         "إدارة الطابور",         "الطابور"),
+
+            ("emergency.checkin",     "emergency",     "تسجيل دخول الطوارئ",    "الطوارئ"),
+            ("emergency.manage",      "emergency",     "إدارة لوحة ومتابعة الطوارئ", "الطوارئ"),
+            ("emergency.editdischarged", "emergency",   "تعديل حالة طوارئ بعد الخروج", "الطوارئ"),
+
+            ("lab.manage",            "lab",            "إدارة طلبات المختبر",    "المختبر"),
+            ("pharmacy.manage",       "pharmacy",       "إدارة صرف الوصفات",      "الصيدلية"),
+            ("radiology.manage",      "radiology",      "إدارة طلبات الأشعة",     "الأشعة"),
+            ("nursing.manage",        "nursing",        "تسجيل العلامات الحيوية", "التمريض"),
+
+            ("visitnotes.view",       "visitnotes",    "عرض ملاحظات الزيارة",    "ملاحظات الزيارة"),
+            ("visitnotes.create",     "visitnotes",    "إضافة ملاحظة زيارة",     "ملاحظات الزيارة"),
+            ("visitnotes.edit",       "visitnotes",    "تعديل ملاحظة زيارة",     "ملاحظات الزيارة"),
+
+            ("treatmenttemplates.manage", "treatmenttemplates", "إدارة قوالب الزيارة", "قوالب الزيارة"),
+            ("diagnosistemplates.manage", "diagnosistemplates", "إدارة اقتراحات التشخيص والأدوية", "قوالب الزيارة"),
+            ("procedures.manage", "procedures", "إدارة كتالوج الإجراءات", "قوالب الزيارة"),
+
+            ("settlements.manage", "settlements", "إدارة التسويات المالية", "التسويات المالية"),
+
+            ("daily.view",         "daily",       "جدول اليوم",              "جدول اليوم"),
+        };
+
+        public async Task<int> SeedCorePermissions()
+        {
+            try
+            {
+                int added = 0;
+                foreach (var p in CorePermissions)
+                {
+                    var exists = await _db.Permissions.AnyAsync(x => x.Name == p.Name);
+                    if (!exists)
+                    {
+                        _db.Permissions.Add(new Permission
+                        {
+                            Id = Guid.NewGuid(),
+                            Name = p.Name,
+                            Module = p.Module,
+                            DisplayName = p.DisplayName,
+                            Group = p.Group,
+                            IsActive = true,
+                        });
+                        added++;
+                    }
+                }
+
+                if (added > 0)
+                {
+                    await _db.SaveChangesAsync();
+                    _logger.LogInformation($"✅ Core permissions added: {added}");
+                }
+
+                return added;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError($"❌ Error seeding core permissions: {ex.Message}");
+                throw;
+            }
+        }
+
         private async Task AddPermissionsToRole(Role role, string roleName, List<Permission> allPermissions)
         {
             var permNames = roleName == "ClinicAdmin" || roleName == "SuperAdmin"

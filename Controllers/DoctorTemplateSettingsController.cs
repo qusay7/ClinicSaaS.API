@@ -3,6 +3,7 @@ using ClinicSaaS.API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using ClinicSaaS.API.Filters;
 
 namespace ClinicSaaS.API.Controllers
 {
@@ -13,6 +14,7 @@ namespace ClinicSaaS.API.Controllers
     [ApiController]
     [Route("api/doctors/{doctorId}/financial-settings")]
     [Authorize]
+    [RequireActiveSubscription]
     public class DoctorTemplateSettingsController : ControllerBase
     {
         private readonly ApplicationDbContext _db;

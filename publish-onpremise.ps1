@@ -39,10 +39,20 @@ New-Item -ItemType Directory -Path $appDir -Force | Out-Null
 Copy-Item "$FrontendRepo\dist\*" $appDir -Recurse -Force
 
 Step "نسخ قالب إعدادات on-premise"
+# ✅ مفتاح Setup:SecretKey عشوائي لكل تثبيت — بدونه لا توجد أي طريقة لإنشاء
+# أول حساب SuperAdmin محلي عبر POST /api/auth/setup، وهذا يعني عدم وجود أي
+# مسار لاستعادة حساب ClinicAdmin إذا نسي صاحب العيادة كلمة السر ولا يوجد
+# حساب ثانٍ بنفس العيادة. يُستخدم مرة واحدة فقط لإنشاء الـ SuperAdmin، ويفضَّل
+# حذفه من appsettings.OnPremise.json بعد ذلك
+$setupKeyBytes = New-Object byte[] 24
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($setupKeyBytes)
+$setupKey = [Convert]::ToBase64String($setupKeyBytes) -replace '[+/=]', ''
+
 $settingsTemplate = @{
     ConnectionStrings = @{ DefaultConnection = "" }
     Deployment        = @{ Mode = "OnPremise"; ActivationServerUrl = "https://cura100.com" }
     JwtSettings       = @{ SecretKey = ""; Issuer = "ClinicSaaS"; Audience = "ClinicSaaS"; ExpiryDays = 365 }
+    Setup             = @{ SecretKey = $setupKey }
 } | ConvertTo-Json -Depth 5
 [System.IO.File]::WriteAllText((Join-Path $OutDir "appsettings.OnPremise.json"), $settingsTemplate, (New-Object System.Text.UTF8Encoding($false)))
 
@@ -52,3 +62,6 @@ Write-Host "  1) انسخ مجلد الحزمة كاملاً لجهاز العي
 Write-Host "  2) ضَع مفتاح JwtSettings:SecretKey حقيقي بـ appsettings.OnPremise.json (أو كمتغير بيئة)، واسمه ASPNETCORE_ENVIRONMENT=OnPremise ليقرأه التطبيق كتجاوز إضافي"
 Write-Host "  3) سجّل كخدمة Windows بأداة NSSM (نفس أداة خدمتي الإنتاج الحاليتين)، أشّر على ClinicSaaS.API.exe"
 Write-Host "  4) افتح منفذ الخدمة بجدار الحماية للسماح لأجهزة العيادة الأخرى بالدخول عبر الشبكة المحلية"
+Write-Host "  5) بعد تشغيل الخدمة، أنشئ حساب SuperAdmin محلي واحد (للاستعادة عند نسيان كلمة السر فقط) عبر:" -ForegroundColor Yellow
+Write-Host "     POST /api/auth/setup?setupKey=$setupKey" -ForegroundColor Yellow
+Write-Host "     Body: { `"fullName`": `"...`", `"email`": `"...`", `"password`": `"...`" } — ثم يُفضَّل حذف Setup:SecretKey من appsettings.OnPremise.json"
