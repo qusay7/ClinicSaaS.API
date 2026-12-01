@@ -177,6 +177,7 @@ namespace ClinicSaaS.API.Controllers
         // يُحدّث الحدود لو تغيّرت، ولا يُفشل أي شيء محلياً عند غياب الاتصال
         [HttpPost("sync")]
         [AllowAnonymous]
+        [EnableRateLimiting("signup")]
         public async Task<ActionResult> Sync([FromBody] SyncRequest req)
         {
             var activation = await _db.Activations.FirstOrDefaultAsync(a => a.LicenseKey == req.LicenseKey);
