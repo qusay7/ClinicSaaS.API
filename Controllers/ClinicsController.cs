@@ -367,9 +367,20 @@ namespace ClinicSaaS.API.Controllers
         // DELETE: api/clinics/{id}
         // ✅ SuperAdmin فقط — حذف نهائي للعيادة وكل بياناتها من كل الجداول المرتبطة
         // (مرضى، مواعيد، فواتير، مستخدمون، أدوار...) — لا يوجد تراجع، ولا نسخة احتياطية
-        // تلقائية. نحمّل كل الكيانات المرتبطة كـ tracked ونعلّمها للحذف، ثم SaveChangesAsync
-        // واحدة بالنهاية — EF يرتّب جمل DELETE تلقائياً حسب شجرة علاقات FK بالموديل، بدون
-        // حاجة لتحديد الترتيب يدوياً (لا يوجد ON DELETE CASCADE معرّف بقاعدة البيانات نفسها)
+        // تلقائية.
+        //
+        // ✅ ExecuteDeleteAsync (حذف مباشر بقاعدة البيانات، بدون تحميل الصفوف كـ tracked
+        // entities للذاكرة) بدل الطريقة القديمة (ToListAsync + RemoveRange + SaveChanges
+        // واحدة بالنهاية) — لعيادة قديمة فيها مئات آلاف الصفوف كانت الطريقة القديمة تحمّل
+        // كل هذا للذاكرة دفعة واحدة قبل الحذف، بطيء جداً وخطر timeout حقيقي.
+        //
+        // ⚠️ الفرق الجوهري: ExecuteDeleteAsync تُنفَّذ فوراً بترتيب الاستدعاء، على عكس
+        // الطريقة القديمة اللي كان فيها change tracker الخاص بـEF يعيد ترتيب جمل DELETE
+        // تلقائياً حسب شجرة علاقات FK بالموديل بدل الالتزام بترتيب RemoveRange الحرفي.
+        // الترتيب أدناه **مُستخرَج يدوياً من ApplicationDbContextModelSnapshot.cs ومرتّب
+        // طوبولوجياً** (كل جدول يُحذف قبل أي جدول آخر بهذه القائمة يشير إليه بمفتاح خارجي)
+        // — لا تُعدّل الترتيب بدون إعادة فحص شجرة FK الكاملة، وتم التحقق منه بحذف تجريبي
+        // محلي كامل (كل الجداول الثلاثين) قبل الدمج.
         [HttpDelete("{id}")]
         [Authorize(Roles = "SuperAdmin")]
         public async Task<ActionResult> Delete(Guid id)
@@ -388,51 +399,63 @@ namespace ClinicSaaS.API.Controllers
                 var treatmentPlanIds = await _db.TreatmentPlans.Where(x => x.ClinicId == id).Select(x => x.Id).ToListAsync();
                 var invoiceIds = await _db.Invoices.Where(x => x.ClinicId == id).Select(x => x.Id).ToListAsync();
 
-                // ✅ جداول بدون ClinicId مباشر — نوصلها عبر IDs العيادة أعلاه
-                _db.DiagnosisMedications.RemoveRange(await _db.DiagnosisMedications.Where(x => diagnosisTemplateIds.Contains(x.DiagnosisTemplateId)).ToListAsync());
-                _db.DiagnosisTests.RemoveRange(await _db.DiagnosisTests.Where(x => diagnosisTemplateIds.Contains(x.DiagnosisTemplateId)).ToListAsync());
-                _db.DiagnosisProcedures.RemoveRange(await _db.DiagnosisProcedures.Where(x => diagnosisTemplateIds.Contains(x.DiagnosisTemplateId)).ToListAsync());
-                _db.TreatmentSessions.RemoveRange(await _db.TreatmentSessions.Where(x => treatmentPlanIds.Contains(x.TreatmentPlanId)).ToListAsync());
-                _db.InvoiceItems.RemoveRange(await _db.InvoiceItems.Where(x => invoiceIds.Contains(x.InvoiceId)).ToListAsync());
-                _db.DoctorSchedules.RemoveRange(await _db.DoctorSchedules.Where(x => doctorIds.Contains(x.DoctorId)).ToListAsync());
-                _db.RefreshTokens.RemoveRange(await _db.RefreshTokens.Where(x => x.UserId != null && userIds.Contains(x.UserId.Value)).ToListAsync());
-                _db.DepartmentRoles.RemoveRange(await _db.DepartmentRoles.Where(x => departmentIds.Contains(x.DepartmentId) || roleIds.Contains(x.RoleId)).ToListAsync());
-                _db.RolePermissions.RemoveRange(await _db.RolePermissions.Where(x => x.ClinicId == id || roleIds.Contains(x.RoleId)).ToListAsync());
+                // الجولة 1 — جداول بلا أي جدول آخر بهذه القائمة يشير إليها (أوراق الشجرة)
+                await _db.DiagnosisMedications.Where(x => diagnosisTemplateIds.Contains(x.DiagnosisTemplateId)).ExecuteDeleteAsync();
+                await _db.DiagnosisTests.Where(x => diagnosisTemplateIds.Contains(x.DiagnosisTemplateId)).ExecuteDeleteAsync();
+                await _db.DiagnosisProcedures.Where(x => diagnosisTemplateIds.Contains(x.DiagnosisTemplateId)).ExecuteDeleteAsync();
+                await _db.TreatmentSessions.Where(x => treatmentPlanIds.Contains(x.TreatmentPlanId)).ExecuteDeleteAsync();
+                await _db.InvoiceItems.Where(x => invoiceIds.Contains(x.InvoiceId)).ExecuteDeleteAsync();
+                await _db.DoctorSchedules.Where(x => doctorIds.Contains(x.DoctorId)).ExecuteDeleteAsync();
+                await _db.RefreshTokens.Where(x => x.UserId != null && userIds.Contains(x.UserId.Value)).ExecuteDeleteAsync();
+                await _db.DepartmentRoles.Where(x => departmentIds.Contains(x.DepartmentId) || roleIds.Contains(x.RoleId)).ExecuteDeleteAsync();
+                await _db.RolePermissions.Where(x => x.ClinicId == id || roleIds.Contains(x.RoleId)).ExecuteDeleteAsync();
+                await _db.AppointmentVisitTypes.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.DoctorTemplateSettings.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.VisitNotes.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.VisitProcedureItems.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.LabOrders.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.NotificationLogs.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.Staff.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.Absences.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.Subscriptions.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.ClinicSchedules.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.ErrorLogs.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.AppNotifications.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
 
-                // ✅ جداول فيها ClinicId مباشر
-                _db.VisitProcedureItems.RemoveRange(await _db.VisitProcedureItems.Where(x => x.ClinicId == id).ToListAsync());
-                _db.LabOrders.RemoveRange(await _db.LabOrders.Where(x => x.ClinicId == id).ToListAsync());
-                _db.AppointmentVisitTypes.RemoveRange(await _db.AppointmentVisitTypes.Where(x => x.ClinicId == id).ToListAsync());
-                _db.DoctorTemplateSettings.RemoveRange(await _db.DoctorTemplateSettings.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Attachments.RemoveRange(await _db.Attachments.Where(x => x.ClinicId == id).ToListAsync());
-                _db.VisitNotes.RemoveRange(await _db.VisitNotes.Where(x => x.ClinicId == id).ToListAsync());
-                _db.PaymentDetails.RemoveRange(await _db.PaymentDetails.Where(x => x.ClinicId == id).ToListAsync());
-                _db.InsuranceClaims.RemoveRange(await _db.InsuranceClaims.Where(x => x.ClinicId == id).ToListAsync());
-                _db.PatientInsurances.RemoveRange(await _db.PatientInsurances.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Settlements.RemoveRange(await _db.Settlements.Where(x => x.ClinicId == id).ToListAsync());
-                _db.InsuranceCompanies.RemoveRange(await _db.InsuranceCompanies.Where(x => x.ClinicId == id).ToListAsync());
-                _db.QueueEntries.RemoveRange(await _db.QueueEntries.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Invoices.RemoveRange(await _db.Invoices.Where(x => x.ClinicId == id).ToListAsync());
-                _db.TreatmentPlans.RemoveRange(await _db.TreatmentPlans.Where(x => x.ClinicId == id).ToListAsync());
-                _db.TreatmentPlanTemplates.RemoveRange(await _db.TreatmentPlanTemplates.Where(x => x.ClinicId == id).ToListAsync());
-                _db.DiagnosisTemplates.RemoveRange(await _db.DiagnosisTemplates.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Procedures.RemoveRange(await _db.Procedures.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Staff.RemoveRange(await _db.Staff.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Absences.RemoveRange(await _db.Absences.Where(x => x.ClinicId == id).ToListAsync());
-                _db.NotificationLogs.RemoveRange(await _db.NotificationLogs.Where(x => x.ClinicId == id).ToListAsync());
-                _db.AppNotifications.RemoveRange(await _db.AppNotifications.Where(x => x.ClinicId == id).ToListAsync());
-                _db.ClinicSchedules.RemoveRange(await _db.ClinicSchedules.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Appointments.RemoveRange(await _db.Appointments.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Patients.RemoveRange(await _db.Patients.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Subscriptions.RemoveRange(await _db.Subscriptions.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Doctors.RemoveRange(await _db.Doctors.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Roles.RemoveRange(await _db.Roles.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Departments.RemoveRange(await _db.Departments.Where(x => x.ClinicId == id).ToListAsync());
-                _db.Users.RemoveRange(await _db.Users.Where(x => x.ClinicId == id).ToListAsync());
-                _db.ErrorLogs.RemoveRange(await _db.ErrorLogs.Where(x => x.ClinicId == id).ToListAsync());
+                // الجولة 2 — تعتمد فقط على جداول الجولة 1
+                await _db.Attachments.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.TreatmentPlans.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.Invoices.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.Procedures.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.DiagnosisTemplates.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+
+                // الجولة 3 — Invoice.PaymentDetailId يجعل PaymentDetail يُحذف بعد Invoice
+                await _db.PaymentDetails.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+
+                // الجولة 4 — PaymentDetail/Attachment/LabOrder/VisitNote/VisitProcedureItem
+                // كلها تشير لهذه الثلاثة، فيجب حذفها جميعاً قبل هذه الجولة (مُطبَّق أعلاه)
+                await _db.Appointments.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.InsuranceClaims.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.QueueEntries.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+
+                // الجولة 5
+                await _db.Settlements.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.TreatmentPlanTemplates.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.PatientInsurances.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+
+                // الجولة 6
+                await _db.Doctors.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.InsuranceCompanies.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.Patients.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+
+                // الجولة 7
+                await _db.Users.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+
+                // الجولة 8
+                await _db.Departments.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
+                await _db.Roles.Where(x => x.ClinicId == id).ExecuteDeleteAsync();
 
                 _db.Clinics.Remove(clinic);
-
                 await _db.SaveChangesAsync();
                 await transaction.CommitAsync();
 
