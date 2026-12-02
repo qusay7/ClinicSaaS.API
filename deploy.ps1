@@ -86,11 +86,22 @@ Start-Service $serviceName
 Start-Sleep -Seconds 3
 
 Step "Health check"
-try {
-    $resp = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 8
-    Write-Host "OK - API is up, deployed commit: $($resp.commit)" -ForegroundColor Green
-} catch {
-    Write-Host "FAILED - API did not respond at $healthUrl. Check the log now:" -ForegroundColor Red
-    Get-Content "$root\stderr.log" -Tail 25
-    exit 1
+# ✅ A single point-in-time check right after start missed the 2026-12-02
+# outage: the service passed this exact check, then crashed a few seconds
+# later (corrupt local appsettings.Development.json). Re-check over a 15s
+# window instead of once, so a crash-loop that starts just after boot still
+# fails the deploy instead of being reported as a success.
+$healthAttempts = 4
+$healthDelaySec = 5
+for ($i = 1; $i -le $healthAttempts; $i++) {
+    try {
+        $resp = Invoke-RestMethod -Uri $healthUrl -TimeoutSec 8
+        Write-Host "  [$i/$healthAttempts] OK - commit $($resp.commit)" -ForegroundColor Green
+    } catch {
+        Write-Host "`nFAILED on check $i/$healthAttempts - API did not respond at $healthUrl. Check the log now:" -ForegroundColor Red
+        Get-Content "$root\stderr.log" -Tail 25
+        exit 1
+    }
+    if ($i -lt $healthAttempts) { Start-Sleep -Seconds $healthDelaySec }
 }
+Write-Host "`nOK - API stayed up across $healthAttempts checks over $(($healthAttempts - 1) * $healthDelaySec)s" -ForegroundColor Green
