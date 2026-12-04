@@ -324,7 +324,13 @@ namespace ClinicSaaS.API.Controllers
                 return NotFound();
 
             if (!string.IsNullOrWhiteSpace(dto.FullName))
+            {
                 user.FullName = dto.FullName;
+
+                var linkedDoctor = await _db.Doctors.FirstOrDefaultAsync(d => d.UserId == user.Id && !d.IsDeleted);
+                if (linkedDoctor != null)
+                    linkedDoctor.FullName = dto.FullName;
+            }
 
             if (!string.IsNullOrWhiteSpace(dto.NewPassword))
             {
@@ -422,6 +428,13 @@ namespace ClinicSaaS.API.Controllers
 
             var role = await _db.Roles.FirstOrDefaultAsync(r => r.Name == dto.Role && r.ClinicId == user.ClinicId);
             user.RoleId = role?.Id;
+
+            // ✅ بطاقة الطبيب (جدول Doctors) لها اسمها الخاص المستقل عن اسم
+            // المستخدم (User.FullName) — لو هذا الموظف مربوط ببطاقة طبيب، نزامن
+            // الاسم فيها أيضاً بدل ما يبقى الاسم القديم ظاهر بالمواعيد والجدولة
+            var linkedDoctor = await _db.Doctors.FirstOrDefaultAsync(d => d.UserId == user.Id && !d.IsDeleted);
+            if (linkedDoctor != null)
+                linkedDoctor.FullName = dto.FullName;
 
             await _db.SaveChangesAsync();
             return Ok(new { message = "تم تحديث المستخدم بنجاح" });
