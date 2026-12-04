@@ -272,12 +272,17 @@ namespace ClinicSaaS.API.Controllers
             s.UserId = dto.UserId;
             s.DoctorId = dto.DoctorId;   // ✅ كانت مفقودة — الآن يمكن تحديث الربط يدوياً
 
-            // ✅ لو الموظف مرتبط ببطاقة طبيب، خلي قسم الطبيب يتزامن تلقائياً مع قسم الموظف
+            // ✅ لو الموظف مرتبط ببطاقة طبيب، خلي قسم واسم الطبيب يتزامنا تلقائياً مع
+            // قسم واسم الموظف — كان القسم فقط يتزامن، فالاسم القديم يبقى ظاهر
+            // بالمواعيد والجدولة بعد تعديل اسم الموظف من بطاقته
             if (s.DoctorId.HasValue)
             {
                 var linkedDoctor = await _db.Doctors.FindAsync(s.DoctorId.Value);
                 if (linkedDoctor != null)
+                {
                     linkedDoctor.DepartmentId = dto.DepartmentId;
+                    linkedDoctor.FullName = s.FullName;
+                }
             }
 
             await _db.SaveChangesAsync();
