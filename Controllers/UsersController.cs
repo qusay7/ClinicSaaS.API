@@ -331,7 +331,10 @@ namespace ClinicSaaS.API.Controllers
                 if (linkedDoctor != null)
                     linkedDoctor.FullName = dto.FullName;
 
-                var linkedStaff = await _db.Staff.FirstOrDefaultAsync(s => s.UserId == user.Id && !s.IsDeleted);
+                // ✅ نفس احتياط الربط عبر DoctorId المستخدم بـ Update أدناه — بعض
+                // سجلات Staff القديمة ما لها UserId مربوط مباشرة
+                var linkedStaff = await _db.Staff.FirstOrDefaultAsync(s => !s.IsDeleted &&
+                    (s.UserId == user.Id || (linkedDoctor != null && s.DoctorId == linkedDoctor.Id)));
                 if (linkedStaff != null)
                     linkedStaff.FullName = dto.FullName;
             }
@@ -441,7 +444,11 @@ namespace ClinicSaaS.API.Controllers
             if (linkedDoctor != null)
                 linkedDoctor.FullName = dto.FullName;
 
-            var linkedStaff = await _db.Staff.FirstOrDefaultAsync(s => s.UserId == user.Id && !s.IsDeleted);
+            // ✅ بعض سجلات Staff القديمة ما لها UserId مربوط مباشرة (رُبطت فقط عبر
+            // DoctorId بالطبيب)، فنتحقق من الربط عبر الطبيب كمان، مو بس عبر
+            // Staff.UserId مباشرة — غير هيك تضل بطاقة الموظف بلا تحديث بهالحالات
+            var linkedStaff = await _db.Staff.FirstOrDefaultAsync(s => !s.IsDeleted &&
+                (s.UserId == user.Id || (linkedDoctor != null && s.DoctorId == linkedDoctor.Id)));
             if (linkedStaff != null)
                 linkedStaff.FullName = dto.FullName;
 
